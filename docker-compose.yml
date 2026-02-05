@@ -1,0 +1,158 @@
+services:
+  vault:
+    image: hashicorp/vault:latest
+    container_name: vault-server
+    hostname: vault-server
+    ports:
+      - "8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: "root"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      VAULT_ADDR: "http://127.0.0.1:8200"
+    cap_add:
+      - IPC_LOCK
+    networks:
+      - vault-pki-net
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  vault-init:
+    build: vault-init
+    container_name: vault-init
+    hostname: vault-init
+    depends_on:
+      vault:
+        condition: service_healthy
+    networks:
+      - vault-pki-net
+    environment:
+      VAULT_ADDR: "http://vault:8200"
+      VAULT_TOKEN: "root"
+    restart: "no"
+
+  rsyslog-client:
+    image: ubuntu:22.04
+    container_name: rsyslog-client
+    hostname: rsyslog-client
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./rsyslog/config/rsyslog.conf:/etc/rsyslog.conf:ro
+      - ./rsyslog/config:/etc/rsyslog.d
+    networks:
+      - vault-pki-net
+    environment:
+      - DEBIAN_FRONTEND=noninteractive
+    tty: true
+    stdin_open: true
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        
+        echo '=== Starting rsyslog-client ==='
+        echo 'Installing packages...'
+        apt-get update -qq
+        apt-get install -y -qq -o Dpkg::Options::="--force-confold" \
+          rsyslog rsyslog-gnutls wget unzip jq curl openssl
+        
+        echo 'Installing Vault CLI...'
+        wget -q https://releases.hashicorp.com/vault/1.15.0/vault_1.15.0_linux_amd64.zip
+        unzip -q vault_1.15.0_linux_amd64.zip
+        mv vault /usr/local/bin/
+        chmod +x /usr/local/bin/vault
+        
+        echo 'Fetching certificate from Vault...'
+        export VAULT_ADDR='http://vault:8200'
+        export VAULT_TOKEN='root'
+        
+        vault write -format=json pki_int/issue/rsyslog-client \
+        common_name="rsyslog-client" \
+        ttl="720h" > /tmp/rsyslog-cert.json
+        
+        # Build bundle: client cert + private key + intermediate CA + root CA
+        jq -r '.data.certificate' /tmp/rsyslog-cert.json > /etc/rsyslog.d/rsyslog-bundle.pem
+        jq -r '.data.private_key' /tmp/rsyslog-cert.json >> /etc/rsyslog.d/rsyslog-bundle.pem
+        jq -r '.data.ca_chain[]' /tmp/rsyslog-cert.json >> /etc/rsyslog.d/rsyslog-bundle.pem
+        vault read -field=certificate pki_root/cert/ca >> /etc/rsyslog.d/rsyslog-bundle.pem
+        
+        chmod 600 /etc/rsyslog.d/rsyslog-bundle.pem
+        
+        echo '✅ Certificate bundle created!'
+        echo 'Certificate details:'
+        openssl x509 -in /etc/rsyslog.d/rsyslog-bundle.pem -noout -subject -issuer -dates
+        
+        echo 'Certificates in bundle:'
+        grep -c "BEGIN CERTIFICATE" /etc/rsyslog.d/rsyslog-bundle.pem
+        
+        echo ''
+        echo 'Starting rsyslog...'
+        rsyslogd -n -f /etc/rsyslog.conf
+
+  fluent-bit-server:
+    build: ./fluent-bit
+    container_name: fluent-bit-server
+    hostname: fluent-bit-server
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
+    ports:
+      - "6514:6514"
+    volumes:
+      - ./fluent-bit/certs:/fluent-bit/certs
+      - ./fluent-bit/scripts:/scripts:ro
+    networks:
+      - vault-pki-net
+    tty: true
+    stdin_open: true
+    entrypoint: [ "/bin/bash", "-c" ]
+    command:
+      - |
+        set -e
+        echo '=== Starting fluent-bit-server ==='
+        echo 'PKI infrastructure is ready!'
+        
+        export VAULT_ADDR='http://vault:8200'
+        export VAULT_TOKEN='root'
+        
+        echo 'Fetching server certificate from Vault...'
+        vault write -format=json pki_int/issue/fluent-bit-server \
+            common_name="fluent-bit-server" \
+            ttl="720h" > /tmp/fluent-cert.json
+        
+        # Extract components
+        jq -r '.data.certificate' /tmp/fluent-cert.json > /fluent-bit/certs/cert.pem
+        jq -r '.data.private_key' /tmp/fluent-cert.json > /fluent-bit/certs/key.pem
+        jq -r '.data.ca_chain[]' /tmp/fluent-cert.json > /fluent-bit/certs/ca.pem
+        
+        # Add root CA to complete the chain
+        vault read -field=certificate pki_root/cert/ca >> /fluent-bit/certs/ca.pem
+        
+        chmod 600 /fluent-bit/certs/*.pem
+        
+        echo '✅ Certificates obtained!'
+        echo 'Certificate details:'
+        openssl x509 -in /fluent-bit/certs/cert.pem -noout -subject -issuer -dates
+        
+        echo 'Certificates in CA bundle:'
+        grep -c "BEGIN CERTIFICATE" /fluent-bit/certs/ca.pem
+        
+        echo ''
+        echo 'Starting TLS receiver on port 6514...'
+        echo 'Ready to receive encrypted logs from rsyslog!'
+        
+        openssl s_server \
+          -accept 6514 \
+          -cert /fluent-bit/certs/cert.pem \
+          -key /fluent-bit/certs/key.pem \
+          -CAfile /fluent-bit/certs/ca.pem \
+          -Verify 0 \
+          -quiet
+networks:
+  vault-pki-net:
+    driver: bridge
