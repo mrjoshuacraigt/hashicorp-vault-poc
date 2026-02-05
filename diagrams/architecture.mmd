@@ -1,0 +1,30 @@
+graph TB
+    subgraph Vault["HashiCorp Vault"]
+        RootCA["Root CA<br/><i>POC Root CA</i><br/>TTL: 10 years"]
+        IntCA["Intermediate CA<br/><i>POC Intermediate CA</i><br/>TTL: 5 years"]
+        AppRole["AppRole Auth"]
+        Policies["Policies"]
+        RootCA -->|signs| IntCA
+    end
+
+    subgraph Services["Services"]
+        direction LR
+        rsyslog["rsyslog-client<br/><b>Client Cert</b><br/>ExtKeyUsage: ClientAuth<br/>TTL: 720h"]
+        fluentbit["fluent-bit-server<br/><b>Server Cert</b><br/>ExtKeyUsage: ServerAuth<br/>TTL: 720h"]
+    end
+
+    AppRole -->|authenticates| rsyslog
+    AppRole -->|authenticates| fluentbit
+    Policies -->|scopes access| AppRole
+    IntCA -->|issues cert| rsyslog
+    IntCA -->|issues cert| fluentbit
+    rsyslog -->|"mTLS (port 6514)"| fluentbit
+
+    style Vault fill:#7B42BC,color:#fff,stroke:#5C2D91
+    style RootCA fill:#FFD700,color:#000,stroke:#DAA520
+    style IntCA fill:#FFA500,color:#000,stroke:#E08E00
+    style AppRole fill:#9B59B6,color:#fff,stroke:#7D3C98
+    style Policies fill:#9B59B6,color:#fff,stroke:#7D3C98
+    style Services fill:#1A1A2E,color:#fff,stroke:#16213E
+    style rsyslog fill:#2196F3,color:#fff,stroke:#1976D2
+    style fluentbit fill:#2196F3,color:#fff,stroke:#1976D2

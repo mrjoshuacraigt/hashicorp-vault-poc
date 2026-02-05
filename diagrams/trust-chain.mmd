@@ -1,0 +1,14 @@
+graph TD
+    Root["Root CA<br/><b>POC Root CA</b><br/>Self-signed | TTL: 87,600h (10y)<br/><i>Signs only the Intermediate</i>"]
+    Int["Intermediate CA<br/><b>POC Intermediate CA</b><br/>Signed by Root | TTL: 43,800h (5y)<br/><i>Active issuer for all leaf certs</i>"]
+    Leaf1["fluent-bit-server<br/>Leaf Certificate<br/>TTL: 720h (30d)<br/>ServerAuth"]
+    Leaf2["rsyslog-client<br/>Leaf Certificate<br/>TTL: 720h (30d)<br/>ClientAuth"]
+
+    Root -->|signs| Int
+    Int -->|issues| Leaf1
+    Int -->|issues| Leaf2
+
+    style Root fill:#FFD700,color:#000,stroke:#DAA520,stroke-width:3px
+    style Int fill:#FFA500,color:#000,stroke:#E08E00,stroke-width:2px
+    style Leaf1 fill:#4CAF50,color:#fff,stroke:#388E3C
+    style Leaf2 fill:#4CAF50,color:#fff,stroke:#388E3C

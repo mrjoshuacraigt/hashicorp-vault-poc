@@ -1,0 +1,41 @@
+sequenceDiagram
+    participant VI as vault-init
+    participant V as Vault
+    participant FB as fluent-bit-server
+    participant RS as rsyslog-client
+
+    rect rgb(123, 66, 188, 0.1)
+        Note over VI,V: Phase 1: PKI Bootstrap
+        VI->>V: Enable pki_root + pki_int engines
+        VI->>V: Generate Root CA (internal)
+        VI->>V: Generate Intermediate CSR
+        VI->>V: Sign Intermediate with Root
+        VI->>V: Import signed Intermediate
+        VI->>V: Create roles (rsyslog-client, fluent-bit-server)
+        VI->>V: Configure AppRole auth + policies
+    end
+
+    rect rgb(33, 150, 243, 0.1)
+        Note over FB,V: Phase 2: Server Certificate
+        FB->>V: Authenticate (AppRole)
+        V-->>FB: Vault Token (1h TTL)
+        FB->>V: POST pki_int/issue/fluent-bit-server
+        V-->>FB: Server cert + key + CA chain
+        Note over FB: Start TLS listener on :6514
+    end
+
+    rect rgb(76, 175, 80, 0.1)
+        Note over RS,V: Phase 3: Client Certificate
+        RS->>V: Authenticate (AppRole)
+        V-->>RS: Vault Token (1h TTL)
+        RS->>V: POST pki_int/issue/rsyslog-client
+        V-->>RS: Client cert + key + CA chain
+    end
+
+    rect rgb(255, 152, 0, 0.1)
+        Note over RS,FB: Phase 4: mTLS Connection
+        RS->>FB: TLS handshake (presents client cert)
+        FB-->>RS: Verify client cert against CA chain
+        RS-->>FB: Verify server cert against CA chain
+        RS->>FB: Encrypted syslog messages
+    end
